@@ -1,0 +1,16 @@
+# Credentials and local runtime environments
+.env
+.env.*
+.venv/
+node_modules/
+
+# Generated Python/test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Generated transcription intermediates (the output symlink itself is tracked)
+output/_tempfile/
+output/*.html
+output/*_字幕.md
+output/*_字幕.raw.json
