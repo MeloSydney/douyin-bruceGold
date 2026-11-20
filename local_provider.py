@@ -16,6 +16,29 @@ UPSTREAM_REV = "59fadaae2eea040bfeb578c541e27782115cb1fb"
 SHORT = re.compile(r"https?://v\.douyin\.com/[\w-]+")
 LINE = re.compile(r"^\[(\d+):(\d{2})\]\s*(.+)$")
 
+GLOSSARY_REPO = Path(__file__).resolve().parent / "glossary.user.json"
+GLOSSARY_LINK = Path.home() / ".zcode" / "bdn-glossary.user.json"
+
+
+def ensure_glossary_link() -> None:
+    """Upstream reads the user glossary only from ~/.zcode/bdn-glossary.user.json (hardcoded).
+    Keep that path as a symlink to the git-managed repo copy; recreate it idempotently so the
+    user can delete ~/.zcode at any time. Fail loudly on a divergent plain file (an
+    apply_glossary --add atomic write replaces the symlink and must be merged by hand)."""
+    if not GLOSSARY_REPO.is_file():
+        return
+    if GLOSSARY_LINK.is_symlink() and GLOSSARY_LINK.resolve() == GLOSSARY_REPO:
+        return
+    if GLOSSARY_LINK.is_symlink():
+        GLOSSARY_LINK.unlink()
+    elif GLOSSARY_LINK.exists():
+        if GLOSSARY_LINK.read_bytes() == GLOSSARY_REPO.read_bytes():
+            GLOSSARY_LINK.unlink()
+        else:
+            raise RuntimeError(f"{GLOSSARY_LINK} is a plain file diverged from {GLOSSARY_REPO}; merge it into the repo glossary, then remove it")
+    GLOSSARY_LINK.parent.mkdir(parents=True, exist_ok=True)
+    GLOSSARY_LINK.symlink_to(GLOSSARY_REPO)
+
 
 def resolve(url: str) -> tuple[str, str]:
     match = SHORT.search(url)
@@ -62,6 +85,7 @@ def fetch_local(url: str, *, upstream: Path, python: str = sys.executable,
     media = root / "media_p01.mp4"
     if not media.is_file() or media.stat().st_size < 100 * 1024:
         raise ValueError("Downloaded media is absent or incomplete")
+    ensure_glossary_link()
     transcript_receipt = run(python, str(scripts / "bili_transcribe.py"), str(root / "metadata.json"), "--page", "1", "--lang", "zh")
     if transcript_receipt.get("status") != "ok":
         raise ValueError(f"ASR did not produce a completed transcript: {transcript_receipt}")
