@@ -1,0 +1,98 @@
+{
+ "schema_version": 2,
+ "categories": {
+  "通用": {
+   "六连音": {
+    "correct": "六连阴",
+    "hits": 50,
+    "source": "manual:2026-11-20",
+    "disabled": false
+   },
+   "7连音": {
+    "correct": "7连阴",
+    "hits": 50,
+    "source": "manual:2026-11-20",
+    "disabled": false
+   },
+   "8连音": {
+    "correct": "8连阴",
+    "hits": 50,
+    "source": "manual:2026-11-20",
+    "disabled": false
+   },
+   "骨指期货": {
+    "correct": "股指期货",
+    "hits": 50,
+    "source": "manual:2026-11-20",
+    "disabled": false
+   },
+   "升阶水": {
+    "correct": "升贴水",
+    "hits": 50,
+    "source": "manual:2026-11-20",
+    "disabled": false
+   },
+   "宽击ETF": {
+    "correct": "宽基ETF",
+    "hits": 50,
+    "source": "manual:2026-11-20",
+    "disabled": false
+   },
+   "宽计ETF": {
+    "correct": "宽基ETF",
+    "hits": 50,
+    "source": "manual:2026-11-20",
+    "disabled": false
+   },
+   "朝底": {
+    "correct": "抄底",
+    "hits": 50,
+    "source": "manual:2026-11-20",
+    "disabled": false
+   },
+   "分裹": {
+    "correct": "份额",
+    "hits": 50,
+    "source": "manual:2026-11-20",
+    "disabled": false
+   },
+   "导谣手": {
+    "correct": "倒右手",
+    "hits": 50,
+    "source": "manual:2026-11-20",
+    "disabled": false
+   },
+   "爆亮": {
+    "correct": "爆量",
+    "hits": 50,
+    "source": "manual:2026-11-20",
+    "disabled": false
+   },
+   "至损": {
+    "correct": "止损",
+    "hits": 50,
+    "source": "manual:2026-11-20",
+    "disabled": false
+   },
+   "空藏": {
+    "correct": "空仓",
+    "hits": 50,
+    "source": "manual:2026-11-20",
+    "disabled": false
+   },
+   "仓废": {
+    "correct": "仓位",
+    "hits": 50,
+    "source": "manual:2026-11-20",
+    "disabled": false
+   },
+   "野生品": {
+    "correct": "衍生品",
+    "hits": 50,
+    "source": "manual:2026-11-20",
+    "disabled": false
+   }
+  }
+ },
+ "candidates": {}
+}
