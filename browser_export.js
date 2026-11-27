@@ -4,6 +4,7 @@
 const expectedUid = new URL(await tab.url()).pathname.split('/user/')[1];
 if (!/^MS4wLjAB[\w-]+$/.test(expectedUid)) throw Error('Borrowed tab is not a creator profile');
 let terminal = null;
+const processedResponses = new Set();
 for (let attempt = 0; attempt < 30; attempt++) {
   const state = await tab.evaluate(() => {
     const tabs = [...document.querySelectorAll('[role="tab"][aria-selected="true"]')];
@@ -28,11 +29,13 @@ for (let attempt = 0; attempt < 30; attempt++) {
   });
   const responses = (await tab.requests({filter:'aweme/post',limit:100})).filter(r => r.method === 'GET' && r.status === 200);
   for (const response of responses) {
+    if (processedResponses.has(response.id)) continue;
     if (new URL(response.url).searchParams.get('sec_user_id') !== expectedUid) continue;
     const payload = await tab.request(response.id);
     if (!payload.body || payload.bodyTruncated) continue;
     try {
       const data = JSON.parse(payload.body);
+      processedResponses.add(response.id);
       if (data.status_code === 0 && data.has_more === 0 && Array.isArray(data.aweme_list)) {
         terminal = {has_more:false,cursor:String(data.max_cursor),count:data.aweme_list.length};
       }
@@ -44,6 +47,6 @@ for (let attempt = 0; attempt < 30; attempt++) {
     return {source:'signed Chrome profile grid + pinned Douyin detail API',
       sec_uid:expectedUid,displayed_total:state.count,terminal,items:state.cards};
   }
-  await wait(1200);
+  await new Promise(resolve => setTimeout(resolve, 1200));
 }
 throw Error('Creator grid or terminal post page incomplete; do not export');

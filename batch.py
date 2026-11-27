@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import hashlib
 from datetime import datetime, timedelta
 import json
 import os
@@ -199,7 +200,7 @@ for box, text, _score in result or []:
 '''
 
 
-def cover_ocr(item: dict) -> tuple[str, str, list[dict]]:
+def cover_ocr(item: dict, cache: dict[str, list[dict]] | None = None) -> tuple[str, str, list[dict]]:
     cover = item.get("video", {}).get("cover") or item.get("cover") or {}
     urls = cover.get("url_list") if isinstance(cover, dict) else None
     if not urls or not isinstance(urls[0], str):
@@ -211,6 +212,16 @@ def cover_ocr(item: dict) -> tuple[str, str, list[dict]]:
         image = response.read(8 * 1024 * 1024 + 1)
     if not image or len(image) > 8 * 1024 * 1024:
         raise ValueError("Missing or oversized cover image")
+    digest = "ocr-autocontrast-3x-v1:" + hashlib.sha256(image).hexdigest()
+    if cache is not None and digest in cache:
+        observations = cache[digest]
+        if (isinstance(observations, list) and observations
+                and all(isinstance(row, dict) and isinstance(row.get("text"), str) and row["text"].strip()
+                        and all(isinstance(row.get(axis), (int, float)) and -0.05 <= row[axis] <= 1.05
+                                for axis in ("x", "y"))
+                        and (row.get("h") is None or isinstance(row["h"], (int, float)) and 0 <= row["h"] <= 1.05)
+                        for row in observations)):
+            return "\n".join(row["text"] for row in observations), url, observations
     with tempfile.TemporaryDirectory(prefix="douyin-cover-") as directory:
         image_path = Path(directory) / "cover.image"
         image_path.write_bytes(image)
@@ -257,6 +268,8 @@ def cover_ocr(item: dict) -> tuple[str, str, list[dict]]:
         if not -0.05 <= x <= 1.05 or not -0.05 <= y <= 1.05 or not text.strip():
             raise ValueError(f"Cover OCR has invalid observation: {line[:120]}")
         observations.append({"x": x, "y": y, "h": None if height is None else float(height), "text": text.strip()})
+    if cache is not None and observations:
+        cache[digest] = observations
     return "\n".join(row["text"] for row in observations), url, observations
 
 
@@ -326,7 +339,7 @@ def cover_headline(observations: list[dict]) -> tuple[str | None, str, dict | No
 
 
 def select_works(works: list[dict], *, today: datetime, days: int = 5, cover_pattern: str | None = None,
-                 whitelist: list[str] | None = None) -> tuple[list[dict], list[dict]]:
+                 whitelist: list[str] | None = None, ocr_cache: dict[str, list[dict]] | None = None) -> tuple[list[dict], list[dict]]:
     if days < 1:
         raise ValueError("--days must be positive")
     local_today = today.astimezone(SHANGHAI).date()
@@ -349,7 +362,7 @@ def select_works(works: list[dict], *, today: datetime, days: int = 5, cover_pat
             continue
         if item.get("kind") == "note":
             raise RuntimeError(f"Recent note {video_id} cannot be listed as a video")
-        cover_text, cover_url, observations = cover_ocr(item)
+        cover_text, cover_url, observations = cover_ocr(item, ocr_cache)
         if not cover_text:
             raise ValueError(f"Cover OCR returned no text for {video_id}")
         cover_type, cover_type_source, cover_type_observation = cover_headline(observations)
@@ -417,13 +430,20 @@ def validate_creator_export(sec_uid: str, manifest: dict) -> list[dict]:
 def _select_and_list(sec_uid: str, works: list[dict], *, output: Path,
                      days: int = 5, cover_pattern: str | None = None) -> dict:
     whitelist = load_whitelist()
+    cache_path = output / "_tempfile" / "cover_ocr_cache.json"
+    cache = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.is_file() else {}
+    if not isinstance(cache, dict):
+        raise ValueError("Invalid cover OCR cache")
     selected, skipped = select_works(works, today=datetime.now(SHANGHAI), days=days,
-                                     cover_pattern=cover_pattern, whitelist=whitelist)
+                                     cover_pattern=cover_pattern, whitelist=whitelist, ocr_cache=cache)
     report = {"sec_uid": sec_uid, "pagination_complete": True, "enumerated": len(works),
               "whitelist": whitelist, "selected": selected, "skipped": skipped}
     output.mkdir(parents=True, exist_ok=True)
     staging = output / "_tempfile"
     staging.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=staging, delete=False) as temporary:
+        json.dump(cache, temporary, ensure_ascii=False)
+    os.replace(temporary.name, cache_path)
     if selected:
         newest = max(datetime.fromisoformat(item["published_at"]) for item in selected)
         target = staging / f"{newest:%m%d_%Y%m%d}_作品清单.md"

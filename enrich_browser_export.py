@@ -10,7 +10,7 @@ import sys
 from local_provider import UPSTREAM_REV
 
 
-def enrich(cards_file: Path, upstream: Path) -> dict:
+def enrich(cards_file: Path, upstream: Path, reuse_file: Path | None = None) -> dict:
     revision = subprocess.run(["git", "-C", str(upstream), "rev-parse", "HEAD"],
                               check=True, capture_output=True, text=True).stdout.strip()
     if revision != UPSTREAM_REV:
@@ -33,8 +33,18 @@ def enrich(cards_file: Path, upstream: Path) -> dict:
                 or card.get("kind") not in ("video", "note")):
             raise ValueError(f"Invalid or duplicate browser card at index {index}")
         ids.add(video_id)
+    reused = {}
+    if reuse_file is not None:
+        from batch import validate_creator_export
+        previous = json.loads(reuse_file.read_text(encoding="utf-8"))
+        validate_creator_export(uid, previous)
+        reused = {entry["id"]: entry for entry in previous["items"]}
+
 
     def detail(card: dict) -> dict:
+        old = reused.get(card["id"])
+        if old is not None and old["kind"] == card["kind"]:
+            return {**card, "create_time": old["create_time"], "author_uid": uid}
         result = douyin_fetch.fetch_aweme_detail(card["id"])
         if str(result.get("aweme_id")) != card["id"] or result.get("author", {}).get("sec_uid") != uid:
             raise ValueError(f"Detail identity mismatch for card {card['index']}")
@@ -55,10 +65,11 @@ def main() -> None:
     parser.add_argument("--cards-json", required=True, type=Path)
     parser.add_argument("--upstream", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--reuse-json", type=Path, help="Previously verified manifest for detail reuse")
     args = parser.parse_args()
-    result = enrich(args.cards_json, args.upstream)
     if args.output.exists():
         raise FileExistsError(f"Refusing to overwrite existing export: {args.output}")
+    result = enrich(args.cards_json, args.upstream, args.reuse_json)
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"Verified {len(result['items'])} creator works: {args.output}")
 

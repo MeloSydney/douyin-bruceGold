@@ -4,7 +4,11 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 from datetime import datetime
+import sys
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
+
+from enrich_browser_export import enrich, main as enrich_main
 
 from batch import batch, cover_headline, enumerate_creator_export, list_works, load_whitelist, select_works, whitelist_match
 from cli import subtitle
@@ -125,12 +129,18 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(selected[1]["whitelist_allowed"], False)
         self.assertEqual(selected[1]["whitelist_matched"], [])
 
+    class NovemberClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 19, 12, tzinfo=tz)
+
     def test_listing_shows_blocked_rows_with_marker(self):
         tz = ZoneInfo("Asia/Shanghai")
         work = {"aweme_id": "7708952000079301775", "desc": "source",
                 "create_time": int(datetime(2026, 11, 17, 9, tzinfo=tz).timestamp())}
         rows = [{"x": 0.5, "y": 0.5, "h": 0.1, "text": "钱真好骗"}]
         with tempfile.TemporaryDirectory() as directory, \
+             patch("batch.datetime", self.NovemberClock), \
              patch("batch.enumerate_creator", return_value=[work]), \
              patch("batch.cover_ocr", return_value=("钱真好骗", "https://cover.example/image", rows)), \
              patch("batch.load_whitelist", return_value=["市场研判"]), \
@@ -147,6 +157,7 @@ class ContractTests(unittest.TestCase):
                 "create_time": int(datetime(2026, 11, 17, 9, tzinfo=tz).timestamp())}
         rows = [{"x": 0.5, "y": 0.5, "h": 0.1, "text": "钱真好骗"}]
         with tempfile.TemporaryDirectory() as directory, \
+             patch("batch.datetime", self.NovemberClock), \
              patch("batch.enumerate_creator", return_value=[work]), \
              patch("batch.cover_ocr", return_value=("钱真好骗", "https://cover.example/image", rows)), \
              patch("batch.load_whitelist", return_value=["市场研判"]), \
@@ -167,7 +178,7 @@ class ContractTests(unittest.TestCase):
                  work("7707565827210758370", 15, "c")]    # 宝藏 -> allowed but fails
         titles = {"7708763588010587776": "市场研判", "7708952000079301775": "钱真好骗",
                   "7707565827210758370": "宝藏"}
-        def ocr(item):
+        def ocr(item, cache=None):
             t = titles[item["aweme_id"]]
             return (t, "https://cover.example/image", [{"x": 0.5, "y": 0.5, "h": 0.2, "text": t}])
         calls = []
@@ -279,6 +290,7 @@ class ContractTests(unittest.TestCase):
         rows = [{"x": 0.5, "y": 0.5, "h": 0.2, "text": "市场研判"}]
         result = self._saved_result(vid)
         with tempfile.TemporaryDirectory() as directory, \
+             patch("batch.datetime", self.NovemberClock), \
              patch("batch.enumerate_creator_export", return_value=[work]), \
              patch("batch.cover_ocr", return_value=("市场研判", "https://cover.example/image", rows)), \
              patch("batch.load_whitelist", return_value=["市场研判"]), \
@@ -413,6 +425,7 @@ class ContractTests(unittest.TestCase):
                 "desc": "source", "item_title": "市场研判"}
         rows = [{"x": 0.5, "y": 0.5, "h": 0.2, "text": "市场研判"}]
         with tempfile.TemporaryDirectory() as directory, \
+             patch("batch.datetime", self.NovemberClock), \
              patch("batch.enumerate_creator_export", return_value=[work]), \
              patch("batch.cover_ocr", return_value=("市场研判", "https://cover.example/image", rows)), \
              patch("batch.load_whitelist", return_value=["市场研判"]), \
@@ -467,6 +480,58 @@ class ContractTests(unittest.TestCase):
             response = subtitle(url, provider="auto", output=Path(directory), upstream=Path(directory), python="python")
         self.assertEqual(probe.call_args.kwargs["submit"], False)
         self.assertEqual(response["attempts"][-1]["provider"], "goodgoodtools")
+
+class EnrichmentTests(unittest.TestCase):
+    def test_reuses_only_validated_details_for_fresh_complete_grid(self):
+        uid = "MS4wLjABverified"
+        ids = [str(7708763588010587776 + n) for n in range(5)]
+        def card(index):
+            video_id = ids[index]
+            return {"index": index, "id": video_id, "kind": "video", "pinned": index < 2,
+                    "href": f"/video/{video_id}", "title": f"Fresh {index}", "cover": "https://cover.example/image"}
+        def manifest(entries):
+            return {"sec_uid": uid, "source": "signed Chrome profile grid + pinned Douyin detail API",
+                    "terminal": {"has_more": False, "cursor": "terminal-cursor"},
+                    "displayed_total": len(entries), "items": entries}
+        old = manifest([{**card(i), "create_time": 1000 - i, "author_uid": uid} for i in range(4)])
+        fresh = manifest([card(i) for i in range(5)])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cards_file, reuse_file = root / "cards.json", root / "old.json"
+            cards_file.write_text(json.dumps(fresh))
+            reuse_file.write_text(json.dumps(old))
+            fetch = unittest.mock.Mock(return_value={"aweme_id": ids[4], "author": {"sec_uid": uid},
+                                                    "create_time": 996})
+            with patch("enrich_browser_export.subprocess.run", return_value=SimpleNamespace(stdout="59fadaae2eea040bfeb578c541e27782115cb1fb\n")), \
+                 patch.dict(sys.modules, {"douyin_fetch": SimpleNamespace(fetch_aweme_detail=fetch)}):
+                result = enrich(cards_file, root, reuse_file)
+                fetch.assert_called_once_with(ids[4])
+                self.assertEqual(result["displayed_total"], 5)
+                self.assertEqual(result["items"][0]["title"], "Fresh 0")
+                self.assertEqual(result["items"][4]["create_time"], 996)
+                old["items"][0]["author_uid"] = "wrong-creator"
+                reuse_file.write_text(json.dumps(old))
+                fetch.reset_mock()
+                with self.assertRaisesRegex(RuntimeError, "invalid work"):
+                    enrich(cards_file, root, reuse_file)
+                fetch.assert_not_called()
+                fresh["displayed_total"] = 4
+                cards_file.write_text(json.dumps(fresh))
+                with self.assertRaisesRegex(ValueError, "Incomplete signed-browser"):
+                    enrich(cards_file, root, reuse_file)
+                fetch.assert_not_called()
+
+    def test_existing_output_rejected_before_enrichment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "existing.json"
+            output.write_text("unchanged")
+            with patch.object(sys, "argv", ["enrich_browser_export.py", "--cards-json", "missing.json",
+                                            "--upstream", "missing", "--output", str(output)]), \
+                 patch("enrich_browser_export.enrich", side_effect=AssertionError("must not enrich")):
+                with self.assertRaises(FileExistsError):
+                    enrich_main()
+            self.assertEqual(output.read_text(), "unchanged")
+
 
 if __name__ == "__main__":
     unittest.main()
