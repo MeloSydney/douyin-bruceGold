@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 from PIL import Image, ImageOps
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -361,7 +362,8 @@ def select_works(works: list[dict], *, today: datetime, days: int = 5, cover_pat
             skipped.append({"video_id": video_id, "reason": "outside publish date window (including old pinned work)"})
             continue
         if item.get("kind") == "note":
-            raise RuntimeError(f"Recent note {video_id} cannot be listed as a video")
+            skipped.append({"video_id": video_id, "reason": "note (not a video)", "published_at": published.isoformat()})
+            continue
         cover_text, cover_url, observations = cover_ocr(item, ocr_cache)
         if not cover_text:
             raise ValueError(f"Cover OCR returned no text for {video_id}")
@@ -396,7 +398,7 @@ def validate_creator_export(sec_uid: str, manifest: dict) -> list[dict]:
             or not isinstance(entries, list) or not entries
             or manifest.get("displayed_total") != len(entries)):
         raise RuntimeError("Browser creator export lacks complete pagination evidence")
-    works, ids, previous = [], set(), None
+    works, ids, previous, seen_unpinned = [], set(), None, False
     for index, entry in enumerate(entries):
         video_id = entry.get("id")
         created = entry.get("create_time")
@@ -407,11 +409,13 @@ def validate_creator_export(sec_uid: str, manifest: dict) -> list[dict]:
                 or entry.get("href", "").split("?")[0].rstrip("/") != f"//www.douyin.com/{entry['kind']}/{video_id}"
                    and entry.get("href", "").split("?")[0].rstrip("/") != f"/{entry['kind']}/{video_id}"):
             raise RuntimeError(f"Browser export has invalid work at index {index}")
-        if index >= 2 and entry.get("pinned"):
-            raise RuntimeError("Unexpected pinned work inside chronological grid")
-        if index >= 2 and previous is not None and created >= previous:
-            raise RuntimeError("Browser export is not strictly descending after pinned works")
-        if index >= 2:
+        if entry.get("pinned"):
+            if seen_unpinned:
+                raise RuntimeError("Unexpected pinned work inside chronological grid")
+        else:
+            seen_unpinned = True
+            if previous is not None and created >= previous:
+                raise RuntimeError("Browser export is not strictly descending after pinned works")
             previous = created
         ids.add(video_id)
         title = entry.get("title")
@@ -420,8 +424,8 @@ def validate_creator_export(sec_uid: str, manifest: dict) -> list[dict]:
             raise RuntimeError(f"Browser export lacks title or cover at index {index}")
         works.append({"aweme_id": video_id, "create_time": created, "item_title": title,
                       "kind": entry["kind"], "video": {"cover": {"url_list": [cover]}}})
-    if len(works) < 3 or not entries[0].get("pinned") or not entries[1].get("pinned"):
-        raise RuntimeError("Browser export lacks the two observed pinned works")
+    if len(works) < 3 or not entries[0].get("pinned") or not seen_unpinned:
+        raise RuntimeError("Browser export lacks a leading pinned work or chronological grid")
     if sec_uid == "MS4wLjABAAAAHwe0CgM38CCjWMNxHSvkydtX5zlrG38YoPTtrvkX7bRzlN2xJje0cqecaY-1jSay" and "7708763588010587776" not in ids:
         raise RuntimeError("Browser export omits verified recent creator work")
     return works
@@ -478,8 +482,15 @@ def list_works(sec_uid: str, *, output: Path, upstream: Path | None, python: str
         raise ValueError("--works-json cannot be mixed with other enumeration sources")
     if not works_json and not cdp_url and upstream is None:
         raise ValueError("--upstream, --cdp-url or --works-json required for listing")
+    started = time.perf_counter()
     works = _enumerate(sec_uid, works_json=works_json, cdp_url=cdp_url, upstream=upstream, python=python)
-    return _select_and_list(sec_uid, works, output=output, days=days, cover_pattern=cover_pattern)
+    enumeration_seconds = time.perf_counter() - started
+    started = time.perf_counter()
+    report = _select_and_list(sec_uid, works, output=output, days=days, cover_pattern=cover_pattern)
+    report["stage_seconds"] = {"enumeration": round(enumeration_seconds, 3),
+                               "cover_listing": round(time.perf_counter() - started, 3)}
+    Path(report["report_file"]).write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return report
 
 
 def batch(sec_uid: str, *, output: Path, provider: str = "local", upstream: Path | None = None,
@@ -495,8 +506,14 @@ def batch(sec_uid: str, *, output: Path, provider: str = "local", upstream: Path
     if submit is None:
         submit = provider == "goodgoodtools" and not read_only
     # works_json drives enumeration; upstream is used only by the local ASR provider.
+    started = time.perf_counter()
     works = _enumerate(sec_uid, works_json=works_json, cdp_url=cdp_url, upstream=upstream, python=python)
+    enumeration_seconds = time.perf_counter() - started
+    started = time.perf_counter()
     report = _select_and_list(sec_uid, works, output=output, days=days, cover_pattern=cover_pattern)
+    cover_seconds = time.perf_counter() - started
+    transcription_seconds = 0.0
+    queue_seconds = 0.0
     selected = report["selected"]
     results = []
     pending_urls = []
@@ -519,13 +536,16 @@ def batch(sec_uid: str, *, output: Path, provider: str = "local", upstream: Path
             pending_urls.append(item["url"])
             pending_items[video_id] = item
             continue
+        item_started = time.perf_counter()
         try:
             outcome = subtitle(item["url"], provider=provider, output=output, upstream=upstream,
                                python=python, submit=submit, read_only=read_only, published_at=item["published_at"])
             results.append({**item, "status": "ok", **outcome})
         except Exception as exc:
             results.append({**item, "status": "error", "error": str(exc)})
+        transcription_seconds += time.perf_counter() - item_started
     if pending_urls:
+        queue_started = time.perf_counter()
         from goodgoodtools_provider import fetch_goodgoodtools_batch
         try:
             outcomes = fetch_goodgoodtools_batch(pending_urls, submit=True, timeout=timeout,
@@ -550,8 +570,14 @@ def batch(sec_uid: str, *, output: Path, provider: str = "local", upstream: Path
                                     "attempts": [{"provider": "goodgoodtools", "status": "ok", "concurrent": True}]})
                 except Exception as exc:
                     results.append({**item, "status": "error", "error": str(exc)})
+        queue_seconds = time.perf_counter() - queue_started
     report["results"] = results
+    report["stage_seconds"] = {"enumeration": round(enumeration_seconds, 3),
+                               "cover_listing": round(cover_seconds, 3),
+                               "transcription": round(transcription_seconds, 3),
+                               "goodgoodtools_queue": round(queue_seconds, 3)}
     (output / "_tempfile" / f"{sec_uid}_batch.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    Path(report["report_file"]).write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return report
 
 

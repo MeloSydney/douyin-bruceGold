@@ -16,6 +16,9 @@ from core import CANONICAL, find_existing_subtitle, provider_label, published_ti
 
 SOURCES_DIR = "_tempfile"
 COMBINED_SUFFIX = "_BruceGold_字幕汇总.html"
+GLOSSARY = Path(__file__).with_name("glossary.user.json")
+
+
 
 # Shared stance markup and stylesheet accompany source-specific subtitle cards.
 # Analysis is supplied by the reviewed manifest, never inferred from transcription.
@@ -80,6 +83,31 @@ def load_analysis(output: Path, video_ids: list[str], segments: dict[str, list[d
     return data
 
 
+def _display_corrections(video_id: str) -> dict[str, str]:
+    """Use verified, video-scoped glossary entries for display, not source rewrites."""
+    if not GLOSSARY.exists():
+        return {}
+    entries = json.loads(GLOSSARY.read_text(encoding="utf-8"))["categories"]["通用"]
+    return {wrong: entry["correct"] for wrong, entry in entries.items()
+            if not entry.get("disabled") and video_id in entry.get("display_video_ids", [entry.get("source")])}
+
+
+def _display_lines(text: str, corrections: dict[str, str] | None = None) -> str:
+    """Render readable lines and scoped corrections without changing source or timestamps."""
+    if corrections:
+        pattern = re.compile("|".join(re.escape(word) for word in sorted(corrections, key=len, reverse=True)))
+        text = pattern.sub(lambda match: corrections[match.group()], text)
+    breaks = []
+    for match in re.finditer(r"[，,。！？!?；;]|(?:首先|其次|随后|然后|但是|不过|所以|因此|而且|同时|另外|那么|因为|如果|其实|我们)", text):
+        end = match.end() if match.group() in "，,。！？!?；;" else match.start()
+        if end >= len(text) or end - (breaks[-1] if breaks else 0) < 22:
+            continue
+        if match.group() in "，," and end - (breaks[-1] if breaks else 0) < 38:
+            continue
+        breaks.append(end)
+    return "<br>".join(esc(text[start:end]) for start, end in zip([0, *breaks], [*breaks, len(text)]))
+
+
 def _card(markdown: Path, analysis: dict) -> str:
     """One escaped analysis and unreviewed machine transcript card."""
     raw = markdown.with_name(markdown.stem + ".raw.json")
@@ -95,9 +123,10 @@ def _card(markdown: Path, analysis: dict) -> str:
     published = esc(published_time(result).isoformat())
     provider = esc(str(result.get("provider_label") or provider_label(result)))
     status = esc(str(result.get("transcript_status") or "unreviewed"))
+    corrections = _display_corrections(video_id)
     rows = "\n".join(
         f'<li><time>{stamp(s["start_ms"])}–{stamp(s["end_ms"])}</time>'
-        f'<span class="segment">{esc(s["text"])}</span></li>'
+        f'<span class="segment">{_display_lines(s["text"], corrections)}</span></li>'
         for s in result["segments"])
     annotation = Stance(video_id, analysis["score"], analysis["scope"],
                         analysis["timescale"], analysis["evidence"])
@@ -106,7 +135,7 @@ def _card(markdown: Path, analysis: dict) -> str:
             f'<p class="meta">来源：{provider} · 转写状态：{status}</p>'
             f'<section class="analysis"><h4>总结归纳</h4><p>{esc(analysis["summary"])}</p>'
             f'{stance_html(annotation, origin="AI分析未经人工复核")}</section>'
-            f'<details class="transcript"><summary>查看原文（完整时间轴字幕，机器识别，未经人工核对）</summary>'
+            f'<details class="transcript"><summary>查看字幕（完整时间轴；机器识别未经人工核对；词表校正仅用于展示，原始转写未改）</summary>'
             f"<ol>{rows}</ol></details></article>")
 
 

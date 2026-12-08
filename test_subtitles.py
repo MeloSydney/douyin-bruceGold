@@ -74,6 +74,8 @@ class ContractTests(unittest.TestCase):
             self.assertIn("| 市场研判 托而不举 中期南下 | https://www.douyin.com/video/7708763588010587776 |", text)
             self.assertNotIn("封面类型", text)
             self.assertEqual(report["selected"][0]["source_title"], "交易心得 股民日常 反弹 下跌 成交量")
+            self.assertEqual(set(report["stage_seconds"]), {"enumeration", "cover_listing"})
+            self.assertEqual(json.loads(Path(report["report_file"]).read_text())["stage_seconds"], report["stage_seconds"])
 
     def test_cover_headline_groups_full_visible_title_and_filters_table_noise(self):
         rows = [{"x": 0.29, "y": 0.94, "h": 0.03, "text": "机构净加多4812手"},
@@ -164,9 +166,12 @@ class ContractTests(unittest.TestCase):
              patch("batch.subtitle", side_effect=AssertionError("blocked video must not transcribe")) as sub:
             report = batch("MS4wLjABverified", output=Path(directory), provider="local",
                            upstream=Path(directory), python="python")
+            self.assertEqual(json.loads((Path(directory) / "_tempfile" / "MS4wLjABverified_batch.json").read_text())["stage_seconds"], report["stage_seconds"])
         self.assertEqual(sub.call_count, 0)
         self.assertEqual(report["results"][0]["status"], "blocked")
         self.assertIn("whitelist", report["results"][0]["reason"])
+        self.assertEqual(report["stage_seconds"]["transcription"], 0.0)
+        self.assertEqual(report["stage_seconds"]["goodgoodtools_queue"], 0.0)
 
     def test_transcribe_with_works_json_lists_and_gates(self):
         tz = ZoneInfo("Asia/Shanghai")
@@ -346,6 +351,20 @@ class ContractTests(unittest.TestCase):
                 path.write_text(json.dumps(manifest))
                 return enumerate_creator_export(uid, path)
             self.assertEqual(len(load()), 5)
+            third_pin = entry(2, "7699262666594409449", 1793391455, True)
+            items.insert(2, third_pin)
+            for index, item in enumerate(items):
+                item["index"] = index
+            manifest["displayed_total"] = 6
+            self.assertEqual(len(load()), 6)
+            items[4]["pinned"] = True
+            with self.assertRaisesRegex(RuntimeError, "Unexpected pinned"):
+                load()
+            items[4]["pinned"] = False
+            items.pop(2)
+            for index, item in enumerate(items):
+                item["index"] = index
+            manifest["displayed_total"] = 5
             manifest["terminal"]["has_more"] = True
             with self.assertRaisesRegex(RuntimeError, "pagination"):
                 load()
