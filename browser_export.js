@@ -16,6 +16,7 @@ const onResponse = async response => {
 };
 page.on('response', onResponse);
 try {
+let lastState = null;
 for (let attempt = 0; attempt < 65; attempt++) {
   const state = await tab.evaluate(() => {
     const tabs = [...document.querySelectorAll('[role="tab"][aria-selected="true"]')];
@@ -36,6 +37,7 @@ for (let attempt = 0; attempt < 65; attempt++) {
     if (!document.querySelector('.route-scroll-container')) throw Error('Creator scroller missing');
     return {count, cards};
   });
+  if (state) lastState = state;
   if (state?.count === 0) throw Error('Creator count is zero; do not export');
   if (terminal && state && state.cards.length === state.count) {
     if (state.cards.some(c => !c.id || !c.href || !c.title || !c.cover) ||
@@ -50,7 +52,8 @@ for (let attempt = 0; attempt < 65; attempt++) {
   }
   await new Promise(resolve => setTimeout(resolve, 1100));
 }
-throw Error('Creator grid or terminal post page incomplete; do not export');
+const uniqueIds = new Set(lastState?.cards.map(card => card.id).filter(Boolean)).size;
+throw Error(`Creator grid incomplete; do not export (displayed_total=${lastState?.count ?? 'unknown'}, unique_ids=${uniqueIds}, terminal_observed=${terminal !== null})`);
 } finally {
   page.off('response', onResponse);
 }
